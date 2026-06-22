@@ -10,6 +10,7 @@ const {
   getCurrentTime,
   isTimeInRange,
   adjustStayMinutes,
+  recordDiscountUsageByPlace,
 } = require("./utils");
 
 const DEFAULT_WALK_BUFFER = 5;
@@ -393,6 +394,18 @@ const updateRouteStatus = (routeId, status, abandonReason = null) => {
     UPDATE route_records SET status = ?, abandon_reason = ? WHERE id = ?
   `);
   stmt.run(status, abandonReason, routeId);
+
+  if (status === "completed") {
+    const items = db
+      .prepare(
+        `SELECT place_id FROM route_items WHERE route_id = ? ORDER BY order_index`,
+      )
+      .all(routeId);
+    items.forEach((item) => {
+      recordDiscountUsageByPlace(item.place_id, routeId);
+    });
+  }
+
   return { id: routeId, status, abandon_reason: abandonReason };
 };
 

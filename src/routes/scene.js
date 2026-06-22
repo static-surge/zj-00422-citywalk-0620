@@ -8,6 +8,9 @@ const {
   haversineDistance,
   isCrowdedNow,
   getDiscountsByPlaceId,
+  getActiveDiscountsByPlaceId,
+  calculatePlaceScore,
+  recordDiscountUsageByPlace,
   adjustStayMinutes,
   recommendExit,
   generateArrivalTips,
@@ -15,7 +18,11 @@ const {
   getCurrentTime,
   isTimeInRange,
 } = require("../utils");
-const { planRouteGreedy, saveRouteRecord } = require("../routePlanner");
+const {
+  planRouteGreedy,
+  saveRouteRecord,
+  filterPlaces,
+} = require("../routePlanner");
 
 router.get("/arrival/:station/:stationId", (req, res) => {
   const { stationId } = req.params;
@@ -97,37 +104,68 @@ router.get("/arrival/:station/:stationId", (req, res) => {
 
   const now = getCurrentTime();
 
-  let quickEats = db
+  const arrivalFilterOptions = {
+    companionType: companion_type,
+    avoidCrowded: true,
+    avoidLongQueue: true,
+    kidFriendly: kid_friendly === "true",
+    maxQueueTime: 15,
+    currentTime: now,
+    weather,
+  };
+
+  let quickEatsRaw = db
     .prepare(
       `
     SELECT * FROM places
     WHERE type = 'food' AND is_open = 1
-    ORDER BY queue_time <= 10
   `,
     )
     .all()
     .map(parsePlace);
 
-  quickEats = quickEats
-    .filter((p) => isTimeInRange(now, p.open_time, p.close_time))
-    .map((p) => ({
-      ...p,
-      walk_time_minutes: walkTimeMinutes(
+  quickEatsRaw = filterPlaces(quickEatsRaw, arrivalFilterOptions);
+
+  const maxWalkQuick =
+    luggage_level === "heavy" ? 8 : has_elderly === "true" ? 10 : 10;
+
+  let quickEats = quickEatsRaw
+    .map((p) => {
+      const walkMin = walkTimeMinutes(
         station.lat,
         station.lng,
         p.lat,
         p.lng,
         walkOpts,
-      ),
-      is_crowded_now: isCrowdedNow(p),
-      adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
-    }))
-    .filter((p) => {
-      const maxWalk =
-        luggage_level === "heavy" ? 8 : has_elderly === "true" ? 10 : 10;
-      return p.walk_time_minutes <= maxWalk;
+      );
+      const discounts = getActiveDiscountsByPlaceId(p.id, now);
+      const hasDiscount = discounts.length > 0;
+      const bestDiscount = hasDiscount
+        ? discounts.sort((a, b) => b.value - a.value)[0]
+        : null;
+      const score = calculatePlaceScore(p, {
+        walkTimeMinutes: walkMin,
+        hasDiscount,
+        discountValue: bestDiscount ? bestDiscount.value : 0,
+        avoidCrowded: true,
+      });
+      return {
+        ...p,
+        walk_time_minutes: walkMin,
+        is_crowded_now: isCrowdedNow(p),
+        adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
+        has_discount: hasDiscount,
+        best_discount: bestDiscount,
+        recommendation_score: score,
+      };
     })
-    .sort((a, b) => a.walk_time_minutes - b.walk_time_minutes)
+    .filter((p) => p.walk_time_minutes <= maxWalkQuick)
+    .sort((a, b) => {
+      if (b.recommendation_score !== a.recommendation_score) {
+        return b.recommendation_score - a.recommendation_score;
+      }
+      return a.walk_time_minutes - b.walk_time_minutes;
+    })
     .slice(0, 5);
 
   if (has_children === "true") {
@@ -135,14 +173,15 @@ router.get("/arrival/:station/:stationId", (req, res) => {
       const aKid =
         (a.suitable_for || []).includes("family") ||
         (a.suitable_for || []).includes("kids")
-          ? 0
-          : 1;
+          ? 1
+          : 0;
       const bKid =
         (b.suitable_for || []).includes("family") ||
         (b.suitable_for || []).includes("kids")
-          ? 0
-          : 1;
-      return aKid - bKid;
+          ? 1
+          : 0;
+      if (aKid !== bKid) return bKid - aKid;
+      return b.recommendation_score - a.recommendation_score;
     });
   }
 
@@ -151,14 +190,15 @@ router.get("/arrival/:station/:stationId", (req, res) => {
       const aEld =
         (a.suitable_for || []).includes("elderly") ||
         (a.suitable_for || []).includes("health")
-          ? 0
-          : 1;
+          ? 1
+          : 0;
       const bEld =
         (b.suitable_for || []).includes("elderly") ||
         (b.suitable_for || []).includes("health")
-          ? 0
-          : 1;
-      return aEld - bEld;
+          ? 1
+          : 0;
+      if (aEld !== bEld) return bEld - aEld;
+      return b.recommendation_score - a.recommendation_score;
     });
   }
 
@@ -313,65 +353,85 @@ router.post("/hotel/nearby", (req, res) => {
     .all()
     .map(parsePlace);
 
-  let nearby = allPlaces
-    .filter((p) => isTimeInRange(hotelNow, p.open_time, p.close_time))
-    .map((p) => ({
-      ...p,
-      walk_time_minutes: walkTimeMinutes(
+  const filterOptions = {
+    companionType: companion_type,
+    avoidCrowded: true,
+    avoidLongQueue: true,
+    kidFriendly: kid_friendly,
+    maxQueueTime: 15,
+    currentTime: hotelNow,
+    weather,
+  };
+
+  let filteredPlaces = filterPlaces(allPlaces, filterOptions);
+
+  if (categories && categories.length > 0) {
+    filteredPlaces = filteredPlaces.filter((p) => categories.includes(p.type));
+  }
+
+  let nearby = filteredPlaces
+    .map((p) => {
+      const walkMin = walkTimeMinutes(
         hotel.lat,
         hotel.lng,
         p.lat,
         p.lng,
         walkOpts,
-      ),
-      distance_km:
-        Math.round(
-          haversineDistance(hotel.lat, hotel.lng, p.lat, p.lng) * 100,
-        ) / 100,
-      is_crowded_now: isCrowdedNow(p),
-      adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
-    }))
+      );
+      const discounts = getActiveDiscountsByPlaceId(p.id, hotelNow);
+      const hasDiscount = discounts.length > 0;
+      const bestDiscount = hasDiscount
+        ? discounts.sort((a, b) => b.value - a.value)[0]
+        : null;
+      const score = calculatePlaceScore(p, {
+        walkTimeMinutes: walkMin,
+        hasDiscount,
+        discountValue: bestDiscount ? bestDiscount.value : 0,
+        avoidCrowded: true,
+      });
+      return {
+        ...p,
+        walk_time_minutes: walkMin,
+        distance_km:
+          Math.round(
+            haversineDistance(hotel.lat, hotel.lng, p.lat, p.lng) * 100,
+          ) / 100,
+        is_crowded_now: isCrowdedNow(p),
+        adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
+        has_discount: hasDiscount,
+        best_discount: bestDiscount,
+        recommendation_score: score,
+      };
+    })
     .filter((p) => p.walk_time_minutes <= maxWalk);
 
-  if (categories && categories.length > 0) {
-    nearby = nearby.filter((p) => categories.includes(p.type));
-  }
+  const sortByScore = (a, b) => {
+    if (b.recommendation_score !== a.recommendation_score) {
+      return b.recommendation_score - a.recommendation_score;
+    }
+    return a.walk_time_minutes - b.walk_time_minutes;
+  };
 
-  let scenicSpots = nearby
-    .filter((p) => p.type === "scenic")
-    .sort((a, b) => b.rating - a.rating);
+  const applySuitablePreference = (arr, suitableTag) => {
+    return arr.sort((a, b) => {
+      const aSuit = (a.suitable_for || []).includes(suitableTag) ? 1 : 0;
+      const bSuit = (b.suitable_for || []).includes(suitableTag) ? 1 : 0;
+      if (aSuit !== bSuit) return bSuit - aSuit;
+      return sortByScore(a, b);
+    });
+  };
 
+  let scenicSpots = nearby.filter((p) => p.type === "scenic").sort(sortByScore);
   if (has_elderly) {
-    scenicSpots.sort((a, b) => {
-      const aEld = (a.suitable_for || []).includes("elderly") ? 0 : 1;
-      const bEld = (b.suitable_for || []).includes("elderly") ? 0 : 1;
-      return aEld - bEld;
-    });
+    scenicSpots = applySuitablePreference(scenicSpots, "elderly");
   }
 
-  let foodSpots = nearby
-    .filter((p) => p.type === "food")
-    .sort((a, b) => b.rating - a.rating);
-
+  let foodSpots = nearby.filter((p) => p.type === "food").sort(sortByScore);
   if (has_children) {
-    foodSpots.sort((a, b) => {
-      const aKid =
-        (a.suitable_for || []).includes("family") ||
-        (a.suitable_for || []).includes("kids")
-          ? 0
-          : 1;
-      const bKid =
-        (b.suitable_for || []).includes("family") ||
-        (b.suitable_for || []).includes("kids")
-          ? 0
-          : 1;
-      return aKid - bKid;
-    });
+    foodSpots = applySuitablePreference(foodSpots, "family");
   }
 
-  const malls = nearby
-    .filter((p) => p.type === "mall")
-    .sort((a, b) => b.rating - a.rating);
+  const malls = nearby.filter((p) => p.type === "mall").sort(sortByScore);
 
   const routeTime =
     free_time_minutes > 0 ? Math.min(free_time_minutes, 60) : 60;
@@ -513,8 +573,15 @@ router.get("/departure/travel-note/:routeId", (req, res) => {
 
   const discounts = [];
   visitedItems.forEach((item) => {
-    const placeDiscounts = getDiscountsByPlaceId(item.place_id);
-    discounts.push(...placeDiscounts);
+    const placeDiscounts = getActiveDiscountsByPlaceId(item.place_id);
+    if (route.status === "completed") {
+      const usedDiscount = recordDiscountUsageByPlace(item.place_id, routeId);
+      if (usedDiscount) {
+        discounts.push(usedDiscount);
+      }
+    } else {
+      discounts.push(...placeDiscounts);
+    }
   });
 
   const highlights = visitedItems

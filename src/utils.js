@@ -223,6 +223,84 @@ const recommendExit = (exits, options = {}) => {
   }));
 };
 
+const getActiveDiscountsByPlaceId = (placeId, currentTime = null) => {
+  const now = currentTime || getCurrentTime();
+  const today = new Date().toISOString().split("T")[0];
+  return db
+    .prepare(
+      `
+    SELECT d.*, p.name as place_name
+    FROM discounts d
+    JOIN places p ON d.place_id = p.id
+    WHERE d.place_id = ?
+      AND (d.valid_from IS NULL OR d.valid_from <= ?)
+      AND (d.valid_to IS NULL OR d.valid_to >= ?)
+  `,
+    )
+    .all(placeId, today, today);
+};
+
+const calculatePlaceScore = (place, options = {}) => {
+  const {
+    walkTimeMinutes = 0,
+    hasDiscount = false,
+    discountValue = 0,
+    avoidCrowded = true,
+  } = options;
+
+  let score = place.rating * 20;
+
+  if (walkTimeMinutes > 0) {
+    score -= walkTimeMinutes * 1.5;
+  }
+
+  if (hasDiscount) {
+    score += Math.min(discountValue * 0.5, 15);
+  }
+
+  if (avoidCrowded && isCrowdedNow(place)) {
+    score -= 25;
+    if (place.queue_time > 10) {
+      score -= 15;
+    }
+  }
+
+  return Math.max(0, score);
+};
+
+const recordDiscountUsage = (discountId) => {
+  const stmt = db.prepare(`
+    UPDATE discounts SET usage_count = usage_count + 1 WHERE id = ?
+  `);
+  return stmt.run(discountId);
+};
+
+const recordDiscountUsageByPlace = (placeId, routeId = null) => {
+  const discounts = getActiveDiscountsByPlaceId(placeId);
+  if (discounts.length === 0) return null;
+
+  const bestDiscount = discounts.sort((a, b) => {
+    if (a.discount_type === "percent" && b.discount_type !== "percent")
+      return -1;
+    if (b.discount_type === "percent" && a.discount_type !== "percent")
+      return 1;
+    return b.value - a.value;
+  })[0];
+
+  recordDiscountUsage(bestDiscount.id);
+
+  if (routeId) {
+    const updateItem = db.prepare(`
+      UPDATE route_items SET discount_id = ?
+      WHERE route_id = ? AND place_id = ?
+      ORDER BY order_index ASC LIMIT 1
+    `);
+    updateItem.run(bestDiscount.id, routeId, placeId);
+  }
+
+  return bestDiscount;
+};
+
 const generateArrivalTips = (options = {}) => {
   const {
     luggageLevel = "none",
@@ -294,6 +372,10 @@ module.exports = {
   getPlaceById,
   getAllPlaces,
   getDiscountsByPlaceId,
+  getActiveDiscountsByPlaceId,
+  calculatePlaceScore,
+  recordDiscountUsage,
+  recordDiscountUsageByPlace,
   adjustStayMinutes,
   recommendExit,
   generateArrivalTips,

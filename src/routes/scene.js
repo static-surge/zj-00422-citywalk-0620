@@ -6,23 +6,25 @@ const {
   getPlaceById,
   walkTimeMinutes,
   haversineDistance,
-  isCrowdedNow,
-  getDiscountsByPlaceId,
-  getActiveDiscountsByPlaceId,
-  calculatePlaceScore,
   recordDiscountUsageByPlace,
   adjustStayMinutes,
   recommendExit,
   generateArrivalTips,
-  isPlaceOpenNow,
   getCurrentTime,
-  isTimeInRange,
+  getDiscountsByPlaceId,
+  getActiveDiscountsByPlaceId,
 } = require("../utils");
+const { planRouteGreedy, saveRouteRecord } = require("../routePlanner");
 const {
-  planRouteGreedy,
-  saveRouteRecord,
+  getMaxWalkMinutes,
+  isPlaceAccessible,
   filterPlaces,
-} = require("../routePlanner");
+  getPlaceDiscountInfo,
+  enrichPlaceWithWalkInfo,
+  sortByRecommendationScore,
+  sortBySuitablePreference,
+  findNearbyDiscounts,
+} = require("../placeRules");
 
 router.get("/arrival/:station/:stationId", (req, res) => {
   const { stationId } = req.params;
@@ -67,9 +69,7 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     const places = nearbyPlaceIds
       .map((id) => getPlaceById(id))
       .filter(Boolean)
-      .filter((p) => p.is_open !== 0)
-      .filter((p) => isTimeInRange(exitNow, p.open_time, p.close_time))
-      .filter((p) => !(weather === "rainy" && p.type === "scenic"));
+      .filter((p) => isPlaceAccessible(p, { currentTime: exitNow, weather }));
     return {
       id: exit.id,
       exit_name: exit.exit_name,
@@ -126,80 +126,35 @@ router.get("/arrival/:station/:stationId", (req, res) => {
 
   quickEatsRaw = filterPlaces(quickEatsRaw, arrivalFilterOptions);
 
-  const maxWalkQuick =
-    luggage_level === "heavy" ? 8 : has_elderly === "true" ? 10 : 10;
+  const maxWalkQuick = getMaxWalkMinutes({
+    luggageLevel: luggage_level,
+    hasElderly: has_elderly === "true",
+  });
 
   let quickEats = quickEatsRaw
     .map((p) => {
-      const walkMin = walkTimeMinutes(
-        station.lat,
-        station.lng,
-        p.lat,
-        p.lng,
-        walkOpts,
-      );
-      const discounts = getActiveDiscountsByPlaceId(p.id, now);
-      const hasDiscount = discounts.length > 0;
-      const bestDiscount = hasDiscount
-        ? discounts.sort((a, b) => b.value - a.value)[0]
-        : null;
-      const score = calculatePlaceScore(p, {
-        walkTimeMinutes: walkMin,
-        hasDiscount,
-        discountValue: bestDiscount ? bestDiscount.value : 0,
+      const enriched = enrichPlaceWithWalkInfo(p, station.lat, station.lng, {
+        walkOptions: walkOpts,
+        currentTime: now,
         avoidCrowded: true,
       });
       return {
-        ...p,
-        walk_time_minutes: walkMin,
-        is_crowded_now: isCrowdedNow(p),
+        ...enriched,
         adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
-        has_discount: hasDiscount,
-        best_discount: bestDiscount,
-        recommendation_score: score,
       };
     })
     .filter((p) => p.walk_time_minutes <= maxWalkQuick)
-    .sort((a, b) => {
-      if (b.recommendation_score !== a.recommendation_score) {
-        return b.recommendation_score - a.recommendation_score;
-      }
-      return a.walk_time_minutes - b.walk_time_minutes;
-    })
+    .sort(sortByRecommendationScore)
     .slice(0, 5);
 
   if (has_children === "true") {
-    quickEats.sort((a, b) => {
-      const aKid =
-        (a.suitable_for || []).includes("family") ||
-        (a.suitable_for || []).includes("kids")
-          ? 1
-          : 0;
-      const bKid =
-        (b.suitable_for || []).includes("family") ||
-        (b.suitable_for || []).includes("kids")
-          ? 1
-          : 0;
-      if (aKid !== bKid) return bKid - aKid;
-      return b.recommendation_score - a.recommendation_score;
-    });
+    quickEats = sortBySuitablePreference(quickEats, "family");
+    quickEats = sortBySuitablePreference(quickEats, "kids");
   }
 
   if (has_elderly === "true") {
-    quickEats.sort((a, b) => {
-      const aEld =
-        (a.suitable_for || []).includes("elderly") ||
-        (a.suitable_for || []).includes("health")
-          ? 1
-          : 0;
-      const bEld =
-        (b.suitable_for || []).includes("elderly") ||
-        (b.suitable_for || []).includes("health")
-          ? 1
-          : 0;
-      if (aEld !== bEld) return bEld - aEld;
-      return b.recommendation_score - a.recommendation_score;
-    });
+    quickEats = sortBySuitablePreference(quickEats, "elderly");
+    quickEats = sortBySuitablePreference(quickEats, "health");
   }
 
   const routeTime = free_time_minutes
@@ -232,23 +187,26 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     WHERE p.is_open = 1
   `,
     )
-    .all();
+    .all()
+    .map((d) => ({
+      ...d,
+      _place: getPlaceById(d.place_id),
+    }));
 
-  const relevantDiscounts = nearbyDiscounts
+  const maxWalkDiscount = luggage_level === "heavy" ? 8 : 15;
+
+  const relevantDiscounts = findNearbyDiscounts(
+    nearbyDiscounts,
+    station.lat,
+    station.lng,
+    {
+      currentTime: now,
+      weather,
+      walkOptions: walkOpts,
+      maxWalkMinutes: maxWalkDiscount,
+    },
+  )
     .filter((d) => {
-      const place = getPlaceById(d.place_id);
-      if (!place) return false;
-      if (!isTimeInRange(now, place.open_time, place.close_time)) return false;
-      if (weather === "rainy" && place.type === "scenic") return false;
-      const walkMin = walkTimeMinutes(
-        station.lat,
-        station.lng,
-        place.lat,
-        place.lng,
-        walkOpts,
-      );
-      const maxWalk = luggage_level === "heavy" ? 8 : 15;
-      if (walkMin > maxWalk) return false;
       if (has_children === "true" && d.discount_type === "combo") return true;
       if (
         budget_preference === "low" &&
@@ -339,8 +297,8 @@ router.post("/hotel/nearby", (req, res) => {
   };
 
   let maxWalk = parseInt(max_walk_time);
-  if (luggage_level === "heavy") maxWalk = Math.min(maxWalk, 10);
-  if (has_elderly) maxWalk = Math.min(maxWalk, 12);
+  const maxWalkFromRules = getMaxWalkMinutes(walkOpts);
+  maxWalk = Math.min(maxWalk, maxWalkFromRules);
 
   const hotelNow = getCurrentTime();
 
@@ -361,77 +319,42 @@ router.post("/hotel/nearby", (req, res) => {
     maxQueueTime: 15,
     currentTime: hotelNow,
     weather,
+    placeTypes: categories && categories.length > 0 ? categories : null,
   };
 
   let filteredPlaces = filterPlaces(allPlaces, filterOptions);
 
-  if (categories && categories.length > 0) {
-    filteredPlaces = filteredPlaces.filter((p) => categories.includes(p.type));
-  }
-
   let nearby = filteredPlaces
     .map((p) => {
-      const walkMin = walkTimeMinutes(
-        hotel.lat,
-        hotel.lng,
-        p.lat,
-        p.lng,
-        walkOpts,
-      );
-      const discounts = getActiveDiscountsByPlaceId(p.id, hotelNow);
-      const hasDiscount = discounts.length > 0;
-      const bestDiscount = hasDiscount
-        ? discounts.sort((a, b) => b.value - a.value)[0]
-        : null;
-      const score = calculatePlaceScore(p, {
-        walkTimeMinutes: walkMin,
-        hasDiscount,
-        discountValue: bestDiscount ? bestDiscount.value : 0,
+      const enriched = enrichPlaceWithWalkInfo(p, hotel.lat, hotel.lng, {
+        walkOptions: walkOpts,
+        currentTime: hotelNow,
         avoidCrowded: true,
       });
       return {
-        ...p,
-        walk_time_minutes: walkMin,
-        distance_km:
-          Math.round(
-            haversineDistance(hotel.lat, hotel.lng, p.lat, p.lng) * 100,
-          ) / 100,
-        is_crowded_now: isCrowdedNow(p),
+        ...enriched,
         adjusted_stay_minutes: adjustStayMinutes(p.avg_stay_minutes, walkOpts),
-        has_discount: hasDiscount,
-        best_discount: bestDiscount,
-        recommendation_score: score,
       };
     })
     .filter((p) => p.walk_time_minutes <= maxWalk);
 
-  const sortByScore = (a, b) => {
-    if (b.recommendation_score !== a.recommendation_score) {
-      return b.recommendation_score - a.recommendation_score;
-    }
-    return a.walk_time_minutes - b.walk_time_minutes;
-  };
-
-  const applySuitablePreference = (arr, suitableTag) => {
-    return arr.sort((a, b) => {
-      const aSuit = (a.suitable_for || []).includes(suitableTag) ? 1 : 0;
-      const bSuit = (b.suitable_for || []).includes(suitableTag) ? 1 : 0;
-      if (aSuit !== bSuit) return bSuit - aSuit;
-      return sortByScore(a, b);
-    });
-  };
-
-  let scenicSpots = nearby.filter((p) => p.type === "scenic").sort(sortByScore);
+  let scenicSpots = nearby
+    .filter((p) => p.type === "scenic")
+    .sort(sortByRecommendationScore);
   if (has_elderly) {
-    scenicSpots = applySuitablePreference(scenicSpots, "elderly");
+    scenicSpots = sortBySuitablePreference(scenicSpots, "elderly");
   }
 
-  let foodSpots = nearby.filter((p) => p.type === "food").sort(sortByScore);
+  let foodSpots = nearby
+    .filter((p) => p.type === "food")
+    .sort(sortByRecommendationScore);
   if (has_children) {
-    foodSpots = applySuitablePreference(foodSpots, "family");
+    foodSpots = sortBySuitablePreference(foodSpots, "family");
   }
 
-  const malls = nearby.filter((p) => p.type === "mall").sort(sortByScore);
+  const malls = nearby
+    .filter((p) => p.type === "mall")
+    .sort(sortByRecommendationScore);
 
   const routeTime =
     free_time_minutes > 0 ? Math.min(free_time_minutes, 60) : 60;
@@ -462,25 +385,23 @@ router.post("/hotel/nearby", (req, res) => {
     WHERE p.is_open = 1
   `,
     )
-    .all();
+    .all()
+    .map((d) => ({
+      ...d,
+      _place: getPlaceById(d.place_id),
+    }));
 
-  const nearbyDiscounts = hotelDiscounts
-    .filter((d) => {
-      const place = getPlaceById(d.place_id);
-      if (!place) return false;
-      if (!isTimeInRange(hotelNow, place.open_time, place.close_time))
-        return false;
-      if (weather === "rainy" && place.type === "scenic") return false;
-      const walkMin = walkTimeMinutes(
-        hotel.lat,
-        hotel.lng,
-        place.lat,
-        place.lng,
-        walkOpts,
-      );
-      return walkMin <= maxWalk;
-    })
-    .slice(0, 5);
+  const nearbyDiscounts = findNearbyDiscounts(
+    hotelDiscounts,
+    hotel.lat,
+    hotel.lng,
+    {
+      currentTime: hotelNow,
+      weather,
+      walkOptions: walkOpts,
+      maxWalkMinutes: maxWalk,
+    },
+  ).slice(0, 5);
 
   res.json({
     hotel: {

@@ -4,73 +4,19 @@ const {
   getPlaceById,
   walkTimeMinutes,
   haversineDistance,
-  isCrowdedNow,
-  isSuitableFor,
-  isKidFriendly,
   getCurrentTime,
-  isTimeInRange,
   adjustStayMinutes,
   recordDiscountUsageByPlace,
 } = require("./utils");
-
-const DEFAULT_WALK_BUFFER = 5;
-const MAX_QUEUE_TIME = 15;
-const MAX_SINGLE_WALK_MINUTES = 15;
-const MAX_SINGLE_WALK_HEAVY_LUGGAGE_MINUTES = 8;
-const MAX_SINGLE_WALK_ELDERLY_MINUTES = 10;
-
-const filterPlaces = (places, options = {}) => {
-  const {
-    companionType = "solo",
-    avoidCrowded = true,
-    avoidLongQueue = true,
-    kidFriendly = false,
-    maxQueueTime = MAX_QUEUE_TIME,
-    placeTypes = null,
-    currentTime = null,
-    weather = "sunny",
-  } = options;
-
-  const now = currentTime || getCurrentTime();
-
-  return places.filter((place) => {
-    if (place.is_open === 0) return false;
-
-    if (!isTimeInRange(now, place.open_time, place.close_time)) return false;
-
-    if (weather === "rainy" && place.type === "scenic") return false;
-
-    if (
-      placeTypes &&
-      placeTypes.length > 0 &&
-      !placeTypes.includes(place.type)
-    ) {
-      return false;
-    }
-
-    if (
-      avoidCrowded &&
-      isCrowdedNow(place) &&
-      place.queue_time > maxQueueTime / 2
-    ) {
-      return false;
-    }
-
-    if (avoidLongQueue && place.queue_time > maxQueueTime) {
-      return false;
-    }
-
-    if (kidFriendly && !isKidFriendly(place)) {
-      return false;
-    }
-
-    if (!isSuitableFor(place, companionType)) {
-      return false;
-    }
-
-    return true;
-  });
-};
+const {
+  DEFAULT_WALK_BUFFER,
+  MAX_QUEUE_TIME,
+  MAX_SINGLE_WALK_MINUTES,
+  MAX_SINGLE_WALK_HEAVY_LUGGAGE_MINUTES,
+  MAX_SINGLE_WALK_ELDERLY_MINUTES,
+  getMaxWalkMinutes,
+  filterPlaces,
+} = require("./placeRules");
 
 const planRouteGreedy = (options) => {
   const {
@@ -96,10 +42,7 @@ const planRouteGreedy = (options) => {
   const walkOptions = { luggageLevel, hasElderly, hasChildren };
   const stayOptions = { luggageLevel, hasElderly, hasChildren };
 
-  let maxSingleWalk = MAX_SINGLE_WALK_MINUTES;
-  if (luggageLevel === "heavy")
-    maxSingleWalk = MAX_SINGLE_WALK_HEAVY_LUGGAGE_MINUTES;
-  else if (hasElderly) maxSingleWalk = MAX_SINGLE_WALK_ELDERLY_MINUTES;
+  let maxSingleWalk = getMaxWalkMinutes(walkOptions);
 
   const now = currentTime || getCurrentTime();
 

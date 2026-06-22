@@ -55,6 +55,11 @@ const initSchema = () => {
       abandon_reason TEXT,
       weather TEXT DEFAULT 'sunny',
       scenario TEXT DEFAULT 'walk',
+      luggage_level TEXT DEFAULT 'none' CHECK(luggage_level IN ('none', 'light', 'heavy')),
+      has_elderly INTEGER DEFAULT 0,
+      has_children INTEGER DEFAULT 0,
+      free_time_minutes INTEGER DEFAULT 0,
+      exit_choice TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
@@ -79,6 +84,9 @@ const initSchema = () => {
       direction TEXT,
       nearby_places TEXT DEFAULT '[]',
       landmarks TEXT DEFAULT '[]',
+      has_elevator INTEGER DEFAULT 0,
+      luggage_friendly INTEGER DEFAULT 0,
+      suitable_for TEXT DEFAULT '[]',
       FOREIGN KEY (station_id) REFERENCES places(id) ON DELETE CASCADE
     );
 
@@ -96,6 +104,8 @@ const initSchema = () => {
     CREATE INDEX IF NOT EXISTS idx_discounts_place ON discounts(place_id);
     CREATE INDEX IF NOT EXISTS idx_route_items_route ON route_items(route_id);
     CREATE INDEX IF NOT EXISTS idx_route_records_status ON route_records(status);
+    CREATE INDEX IF NOT EXISTS idx_route_records_luggage ON route_records(luggage_level);
+    CREATE INDEX IF NOT EXISTS idx_route_records_companions ON route_records(has_elderly, has_children);
   `);
 
   console.log("Database schema initialized.");

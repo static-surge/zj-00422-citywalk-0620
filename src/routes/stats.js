@@ -148,10 +148,11 @@ router.get("/discount-usage", (req, res) => {
 });
 
 router.get("/abandon-reasons", (req, res) => {
-  const { scenario } = req.query;
+  const { scenario, luggage_level, has_elderly, has_children } = req.query;
 
   let sql = `
-    SELECT abandon_reason, COUNT(*) as count
+    SELECT abandon_reason, luggage_level, has_elderly, has_children, exit_choice,
+           COUNT(*) as count
     FROM route_records
     WHERE status = 'abandoned' AND abandon_reason IS NOT NULL
   `;
@@ -160,6 +161,18 @@ router.get("/abandon-reasons", (req, res) => {
   if (scenario) {
     sql += " AND scenario = ?";
     params.push(scenario);
+  }
+  if (luggage_level) {
+    sql += " AND luggage_level = ?";
+    params.push(luggage_level);
+  }
+  if (has_elderly !== undefined) {
+    sql += " AND has_elderly = ?";
+    params.push(has_elderly === "true" ? 1 : 0);
+  }
+  if (has_children !== undefined) {
+    sql += " AND has_children = ?";
+    params.push(has_children === "true" ? 1 : 0);
   }
 
   sql += " GROUP BY abandon_reason ORDER BY count DESC";
@@ -171,8 +184,13 @@ router.get("/abandon-reasons", (req, res) => {
   const commonReasons = [
     { reason: "下雨", category: "weather" },
     { reason: "太累了", category: "physical" },
+    { reason: "行李太重走不动", category: "luggage" },
+    { reason: "行李太多找不到出口", category: "luggage" },
+    { reason: "老人走累了", category: "elderly" },
+    { reason: "孩子闹脾气", category: "children" },
     { reason: "人太多", category: "crowd" },
     { reason: "时间不够", category: "time" },
+    { reason: "等不到入住想先休息", category: "waiting" },
     { reason: "不好玩", category: "experience" },
     { reason: "其他", category: "other" },
   ];
@@ -188,6 +206,12 @@ router.get("/abandon-reasons", (req, res) => {
       count: r.count,
       percentage: total > 0 ? Math.round((r.count / total) * 100) / 100 : 0,
       category: matched ? matched.category : "other",
+      context: {
+        luggage_level: r.luggage_level,
+        has_elderly: r.has_elderly,
+        has_children: r.has_children,
+        exit_choice: r.exit_choice,
+      },
     };
   });
 
@@ -200,9 +224,36 @@ router.get("/abandon-reasons", (req, res) => {
     categoryBreakdown[d.category].reasons.push(d.reason);
   });
 
+  const luggageBreakdown = {};
+  const elderlyBreakdown = { with_elderly: 0, without_elderly: 0 };
+  const childrenBreakdown = { with_children: 0, without_children: 0 };
+
+  reasons.forEach((r) => {
+    if (!luggageBreakdown[r.luggage_level]) {
+      luggageBreakdown[r.luggage_level] = { count: 0, reasons: [] };
+    }
+    luggageBreakdown[r.luggage_level].count += r.count;
+    luggageBreakdown[r.luggage_level].reasons.push(r.abandon_reason);
+
+    if (r.has_elderly) {
+      elderlyBreakdown.with_elderly += r.count;
+    } else {
+      elderlyBreakdown.without_elderly += r.count;
+    }
+
+    if (r.has_children) {
+      childrenBreakdown.with_children += r.count;
+    } else {
+      childrenBreakdown.without_children += r.count;
+    }
+  });
+
   res.json({
     total_abandoned: total,
     category_breakdown: categoryBreakdown,
+    luggage_breakdown: luggageBreakdown,
+    elderly_breakdown: elderlyBreakdown,
+    children_breakdown: childrenBreakdown,
     data,
   });
 });

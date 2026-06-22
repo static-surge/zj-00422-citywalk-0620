@@ -19,9 +19,27 @@ const haversineDistance = (lat1, lng1, lat2, lng2) => {
 
 const WALKING_SPEED_KMH = 4.5;
 
-const walkTimeMinutes = (lat1, lng1, lat2, lng2) => {
+const LUGGAGE_SPEED_FACTOR = {
+  none: 1.0,
+  light: 0.85,
+  heavy: 0.65,
+};
+
+const ELDERLY_SPEED_FACTOR = 0.7;
+const CHILDREN_SPEED_FACTOR = 0.75;
+
+const walkTimeMinutes = (lat1, lng1, lat2, lng2, options = {}) => {
   const distKm = haversineDistance(lat1, lng1, lat2, lng2);
-  return Math.ceil((distKm / WALKING_SPEED_KMH) * 60);
+  let speedKmh = WALKING_SPEED_KMH;
+  const {
+    luggageLevel = "none",
+    hasElderly = false,
+    hasChildren = false,
+  } = options;
+  speedKmh *= LUGGAGE_SPEED_FACTOR[luggageLevel] || 1.0;
+  if (hasElderly) speedKmh *= ELDERLY_SPEED_FACTOR;
+  if (hasChildren) speedKmh *= CHILDREN_SPEED_FACTOR;
+  return Math.ceil((distKm / speedKmh) * 60);
 };
 
 const isTimeInRange = (currentTime, startTime, endTime) => {
@@ -155,6 +173,114 @@ const getDiscountsByPlaceId = (placeId) => {
     .all(placeId);
 };
 
+const adjustStayMinutes = (baseStay, options = {}) => {
+  let stay = baseStay;
+  const {
+    hasElderly = false,
+    hasChildren = false,
+    luggageLevel = "none",
+  } = options;
+  if (hasElderly) stay = Math.ceil(stay * 1.3);
+  if (hasChildren) stay = Math.ceil(stay * 1.2);
+  if (luggageLevel === "heavy") stay = Math.ceil(stay * 0.8);
+  return stay;
+};
+
+const recommendExit = (exits, options = {}) => {
+  const {
+    luggageLevel = "none",
+    hasElderly = false,
+    hasChildren = false,
+  } = options;
+  const scored = exits.map((exit) => {
+    let score = 0;
+    const suitable = safeParseJson(exit.suitable_for || "[]");
+    if (luggageLevel === "heavy" || luggageLevel === "light") {
+      if (exit.luggage_friendly) score += 3;
+      if (exit.has_elevator) score += 2;
+      if (suitable.includes("heavy_luggage") && luggageLevel === "heavy")
+        score += 3;
+    }
+    if (hasElderly) {
+      if (exit.has_elevator) score += 3;
+      if (suitable.includes("elderly")) score += 2;
+    }
+    if (hasChildren) {
+      if (suitable.includes("family") || suitable.includes("stroller"))
+        score += 3;
+      if (exit.has_elevator) score += 1;
+    }
+    if (luggageLevel === "none" && !hasElderly && !hasChildren) {
+      score += 1;
+    }
+    return { exit, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((s) => ({
+    ...s.exit,
+    recommendation_score: s.score,
+    recommended: s === scored[0],
+  }));
+};
+
+const generateArrivalTips = (options = {}) => {
+  const {
+    luggageLevel = "none",
+    hasElderly = false,
+    hasChildren = false,
+    freeTimeMinutes = 0,
+    exitChoice = null,
+    weather = "sunny",
+  } = options;
+  const tips = [];
+  if (luggageLevel === "heavy") {
+    tips.push("行李较多，建议走有电梯的A/B出口，出站后可寄存行李再轻装逛");
+    if (freeTimeMinutes > 60) {
+      tips.push("入住前空档较长，可以先到东站万象汇寄存行李再逛");
+    }
+  } else if (luggageLevel === "light") {
+    tips.push("轻装出行，建议走离酒店最近的出口，出站即走不绕路");
+  } else {
+    tips.push("无行李出行最轻松，可根据兴趣选择出口和路线");
+  }
+  if (hasElderly) {
+    tips.push("有老人同行，建议走有电梯的A出口，路线避开楼梯和长距离步行");
+    if (freeTimeMinutes > 90) {
+      tips.push("空档时间充裕，可在东站小公园或运河公园让老人休息散步");
+    }
+  }
+  if (hasChildren) {
+    tips.push("有儿童同行，建议走A出口到万象汇，有儿童设施和快餐选择");
+    tips.push("万象汇有母婴室，带小朋友更方便");
+  }
+  if (freeTimeMinutes > 0 && freeTimeMinutes <= 30) {
+    tips.push("空档时间不长，建议在站内或附近快速用餐，不要走远");
+  } else if (freeTimeMinutes > 30 && freeTimeMinutes <= 60) {
+    tips.push("有半小时到一小时的空档，可以到站旁公园或便利店稍作停留");
+  } else if (freeTimeMinutes > 60 && freeTimeMinutes <= 120) {
+    tips.push("空档较充裕，可以到万象汇逛逛或吃一顿再回酒店");
+  } else if (freeTimeMinutes > 120) {
+    tips.push("入住前时间很充裕，可以沿运河公园散步或深度逛万象汇");
+  }
+  if (weather === "rainy") {
+    tips.push("雨天推荐走有遮挡的B出口到万象汇，室内活动为主");
+  } else if (weather === "sunny" && freeTimeMinutes > 30) {
+    tips.push("天气不错，可以考虑走C出口去运河公园晒晒太阳");
+  }
+  if (exitChoice) {
+    const exitTipMap = {
+      A出口: "A出口临近全季酒店和西广场，有电梯适合带行李和老人",
+      B出口: "B出口直达万象汇和东宁路，吃喝购物最方便",
+      C出口: "C出口去皋塘运河公园最近，但无电梯不适合重行李",
+      D出口: "D出口靠近长途汽车站，适合换乘出行",
+    };
+    if (exitTipMap[exitChoice]) {
+      tips.push(exitTipMap[exitChoice]);
+    }
+  }
+  return tips;
+};
+
 module.exports = {
   haversineDistance,
   walkTimeMinutes,
@@ -168,4 +294,10 @@ module.exports = {
   getPlaceById,
   getAllPlaces,
   getDiscountsByPlaceId,
+  adjustStayMinutes,
+  recommendExit,
+  generateArrivalTips,
+  LUGGAGE_SPEED_FACTOR,
+  ELDERLY_SPEED_FACTOR,
+  CHILDREN_SPEED_FACTOR,
 };

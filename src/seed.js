@@ -296,8 +296,8 @@ const seedData = () => {
   const stationId = placeIds[0];
 
   const insertExit = db.prepare(`
-    INSERT INTO station_exits (station_id, exit_name, direction, nearby_places, landmarks)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO station_exits (station_id, exit_name, direction, nearby_places, landmarks, has_elevator, luggage_friendly, suitable_for)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const exits = [
@@ -307,6 +307,14 @@ const seedData = () => {
       direction: "西广场/天城路",
       nearby_places: JSON.stringify([3, 5, 10]),
       landmarks: JSON.stringify(["西广场公交站", "全季酒店", "东站小公园"]),
+      has_elevator: 1,
+      luggage_friendly: 1,
+      suitable_for: JSON.stringify([
+        "heavy_luggage",
+        "elderly",
+        "family",
+        "stroller",
+      ]),
     },
     {
       station_id: stationId,
@@ -314,6 +322,9 @@ const seedData = () => {
       direction: "东广场/东宁路",
       nearby_places: JSON.stringify([2, 4, 7, 8]),
       landmarks: JSON.stringify(["东广场停车场", "东站万象汇", "智选假日酒店"]),
+      has_elevator: 1,
+      luggage_friendly: 1,
+      suitable_for: JSON.stringify(["heavy_luggage", "business", "taxi"]),
     },
     {
       station_id: stationId,
@@ -321,6 +332,9 @@ const seedData = () => {
       direction: "南广场/艮山西路",
       nearby_places: JSON.stringify([9]),
       landmarks: JSON.stringify(["南广场", "皋塘运河公园"]),
+      has_elevator: 0,
+      luggage_friendly: 0,
+      suitable_for: JSON.stringify(["light_luggage", "solo", "outdoor"]),
     },
     {
       station_id: stationId,
@@ -328,6 +342,9 @@ const seedData = () => {
       direction: "北广场/全福桥路",
       nearby_places: JSON.stringify([12]),
       landmarks: JSON.stringify(["北广场", "长途汽车站"]),
+      has_elevator: 1,
+      luggage_friendly: 0,
+      suitable_for: JSON.stringify(["light_luggage", "transit", "bus"]),
     },
   ];
 
@@ -338,6 +355,9 @@ const seedData = () => {
       e.direction,
       e.nearby_places,
       e.landmarks,
+      e.has_elevator,
+      e.luggage_friendly,
+      e.suitable_for,
     );
   });
 
@@ -430,8 +450,8 @@ const seedData = () => {
   });
 
   const insertRoute = db.prepare(`
-    INSERT INTO route_records (user_id, start_place_id, total_duration, total_distance, status, abandon_reason, weather, scenario)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO route_records (user_id, start_place_id, total_duration, total_distance, status, abandon_reason, weather, scenario, luggage_level, has_elderly, has_children, free_time_minutes, exit_choice)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const insertRouteItem = db.prepare(`
@@ -449,6 +469,11 @@ const seedData = () => {
       reason: null,
       weather: "sunny",
       scenario: "arrival",
+      luggageLevel: "none",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 30,
+      exitChoice: "A出口",
       items: [
         { place: 5, walk: 4, stay: 20, discount: null },
         { place: 1, walk: 4, stay: 0, discount: null },
@@ -463,6 +488,11 @@ const seedData = () => {
       reason: "下雨",
       weather: "rainy",
       scenario: "walk",
+      luggageLevel: "light",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 45,
+      exitChoice: "B出口",
       items: [{ place: 3, walk: 5, stay: 0, discount: null }],
     },
     {
@@ -474,6 +504,11 @@ const seedData = () => {
       reason: null,
       weather: "sunny",
       scenario: "hotel",
+      luggageLevel: "light",
+      hasElderly: 1,
+      hasChildren: 0,
+      freeTime: 120,
+      exitChoice: "A出口",
       items: [
         { place: 5, walk: 4, stay: 15, discount: null },
         { place: 2, walk: 5, stay: 60, discount: 5 },
@@ -486,9 +521,14 @@ const seedData = () => {
       duration: 20,
       distance: 0.3,
       status: "abandoned",
-      reason: "太累了",
+      reason: "行李太重走不动",
       weather: "sunny",
       scenario: "walk",
+      luggageLevel: "heavy",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 40,
+      exitChoice: "A出口",
       items: [{ place: 7, walk: 2, stay: 15, discount: null }],
     },
     {
@@ -500,6 +540,11 @@ const seedData = () => {
       reason: null,
       weather: "cloudy",
       scenario: "hotel",
+      luggageLevel: "light",
+      hasElderly: 0,
+      hasChildren: 1,
+      freeTime: 90,
+      exitChoice: "B出口",
       items: [
         { place: 2, walk: 3, stay: 40, discount: 5 },
         { place: 8, walk: 0, stay: 10, discount: 3 },
@@ -515,6 +560,11 @@ const seedData = () => {
       reason: null,
       weather: "sunny",
       scenario: "departure",
+      luggageLevel: "none",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 0,
+      exitChoice: "B出口",
       items: [
         { place: 2, walk: 8, stay: 30, discount: null },
         { place: 9, walk: 8, stay: 25, discount: null },
@@ -527,9 +577,14 @@ const seedData = () => {
       duration: 35,
       distance: 0.6,
       status: "abandoned",
-      reason: "人太多",
+      reason: "孩子闹脾气",
       weather: "sunny",
       scenario: "walk",
+      luggageLevel: "light",
+      hasElderly: 0,
+      hasChildren: 1,
+      freeTime: 60,
+      exitChoice: "A出口",
       items: [{ place: 6, walk: 8, stay: 10, discount: null }],
     },
     {
@@ -541,6 +596,11 @@ const seedData = () => {
       reason: null,
       weather: "sunny",
       scenario: "hotel",
+      luggageLevel: "none",
+      hasElderly: 1,
+      hasChildren: 0,
+      freeTime: 150,
+      exitChoice: "A出口",
       items: [
         { place: 5, walk: 4, stay: 20, discount: null },
         { place: 2, walk: 5, stay: 50, discount: 5 },
@@ -557,6 +617,11 @@ const seedData = () => {
       reason: null,
       weather: "cloudy",
       scenario: "transit",
+      luggageLevel: "none",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 25,
+      exitChoice: "D出口",
       items: [{ place: 12, walk: 3, stay: 20, discount: null }],
     },
     {
@@ -568,9 +633,104 @@ const seedData = () => {
       reason: null,
       weather: "sunny",
       scenario: "walk",
+      luggageLevel: "none",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 60,
+      exitChoice: "C出口",
       items: [
         { place: 9, walk: 12, stay: 25, discount: null },
         { place: 2, walk: 10, stay: 20, discount: null },
+      ],
+    },
+    {
+      userId: null,
+      startPlace: 1,
+      duration: 15,
+      distance: 0.2,
+      status: "abandoned",
+      reason: "老人走累了",
+      weather: "sunny",
+      scenario: "arrival",
+      luggageLevel: "light",
+      hasElderly: 1,
+      hasChildren: 0,
+      freeTime: 30,
+      exitChoice: "A出口",
+      items: [{ place: 10, walk: 3, stay: 5, discount: null }],
+    },
+    {
+      userId: null,
+      startPlace: 1,
+      duration: 40,
+      distance: 0.7,
+      status: "abandoned",
+      reason: "等不到入住想先休息",
+      weather: "cloudy",
+      scenario: "arrival",
+      luggageLevel: "heavy",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 180,
+      exitChoice: "A出口",
+      items: [
+        { place: 10, walk: 3, stay: 10, discount: null },
+        { place: 7, walk: 2, stay: 20, discount: null },
+      ],
+    },
+    {
+      userId: null,
+      startPlace: 1,
+      duration: 55,
+      distance: 1.0,
+      status: "completed",
+      reason: null,
+      weather: "sunny",
+      scenario: "arrival",
+      luggageLevel: "light",
+      hasElderly: 0,
+      hasChildren: 1,
+      freeTime: 60,
+      exitChoice: "B出口",
+      items: [
+        { place: 12, walk: 1, stay: 15, discount: null },
+        { place: 2, walk: 8, stay: 30, discount: 5 },
+      ],
+    },
+    {
+      userId: null,
+      startPlace: 1,
+      duration: 10,
+      distance: 0.1,
+      status: "abandoned",
+      reason: "行李太多找不到出口",
+      weather: "sunny",
+      scenario: "arrival",
+      luggageLevel: "heavy",
+      hasElderly: 1,
+      hasChildren: 0,
+      freeTime: 90,
+      exitChoice: "C出口",
+      items: [],
+    },
+    {
+      userId: null,
+      startPlace: 3,
+      duration: 80,
+      distance: 1.3,
+      status: "completed",
+      reason: null,
+      weather: "cloudy",
+      scenario: "hotel",
+      luggageLevel: "none",
+      hasElderly: 0,
+      hasChildren: 0,
+      freeTime: 120,
+      exitChoice: "A出口",
+      items: [
+        { place: 6, walk: 3, stay: 40, discount: 1 },
+        { place: 2, walk: 5, stay: 30, discount: null },
+        { place: 8, walk: 0, stay: 5, discount: 3 },
       ],
     },
   ];
@@ -585,6 +745,11 @@ const seedData = () => {
       route.reason,
       route.weather,
       route.scenario,
+      route.luggageLevel,
+      route.hasElderly,
+      route.hasChildren,
+      route.freeTime,
+      route.exitChoice,
     );
     const routeId = routeInfo.lastInsertRowid;
     route.items.forEach((item, idx) => {

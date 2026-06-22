@@ -9,6 +9,7 @@ const {
   isKidFriendly,
   getCurrentTime,
   isTimeInRange,
+  adjustStayMinutes,
 } = require("./utils");
 
 const DEFAULT_WALK_BUFFER = 5;
@@ -80,7 +81,13 @@ const planRouteGreedy = (options) => {
     weather = "sunny",
     maxQueueTime = MAX_QUEUE_TIME,
     currentTime = null,
+    luggageLevel = "none",
+    hasElderly = false,
+    hasChildren = false,
   } = options;
+
+  const walkOptions = { luggageLevel, hasElderly, hasChildren };
+  const stayOptions = { luggageLevel, hasElderly, hasChildren };
 
   const now = currentTime || getCurrentTime();
 
@@ -122,8 +129,18 @@ const planRouteGreedy = (options) => {
   candidates = candidates.map((p) => ({
     ...p,
     distance_km: haversineDistance(currentLat, currentLng, p.lat, p.lng),
-    walk_time: walkTimeMinutes(currentLat, currentLng, p.lat, p.lng),
+    walk_time: walkTimeMinutes(
+      currentLat,
+      currentLng,
+      p.lat,
+      p.lng,
+      walkOptions,
+    ),
   }));
+
+  if (luggageLevel === "heavy") {
+    candidates = candidates.filter((p) => p.walk_time <= 15);
+  }
 
   const route = [];
   let remainingTime = totalTimeMinutes;
@@ -141,11 +158,19 @@ const planRouteGreedy = (options) => {
     const available = candidates
       .filter((p) => !visited.has(p.id))
       .map((p) => {
-        const walkTime = walkTimeMinutes(curLat, curLng, p.lat, p.lng);
-        const totalNeeded = walkTime + p.avg_stay_minutes + DEFAULT_WALK_BUFFER;
+        const walkTime = walkTimeMinutes(
+          curLat,
+          curLng,
+          p.lat,
+          p.lng,
+          walkOptions,
+        );
+        const adjustedStay = adjustStayMinutes(p.avg_stay_minutes, stayOptions);
+        const totalNeeded = walkTime + adjustedStay + DEFAULT_WALK_BUFFER;
         return {
           ...p,
           walk_time_from_current: walkTime,
+          adjusted_stay: adjustedStay,
           total_needed: totalNeeded,
         };
       })
@@ -161,6 +186,18 @@ const planRouteGreedy = (options) => {
         available[0];
     } else if (budgetPreference === "low") {
       nextPlace = available.find((p) => p.type === "scenic") || available[0];
+    } else if (hasElderly) {
+      nextPlace =
+        available.find(
+          (p) => p.type === "scenic" && p.walk_time_from_current <= 8,
+        ) || available[0];
+    } else if (hasChildren) {
+      nextPlace =
+        available.find((p) => p.type === "food" || p.type === "mall") ||
+        available[0];
+    } else if (luggageLevel === "heavy") {
+      nextPlace =
+        available.find((p) => p.walk_time_from_current <= 5) || available[0];
     } else {
       nextPlace = available[0];
     }
@@ -173,7 +210,7 @@ const planRouteGreedy = (options) => {
       place_name: nextPlace.name,
       place_type: nextPlace.type,
       walk_from_prev_minutes: walkToNext,
-      stay_minutes: nextPlace.avg_stay_minutes,
+      stay_minutes: nextPlace.adjusted_stay,
       distance_from_prev_km: haversineDistance(
         curLat,
         curLng,
@@ -183,7 +220,7 @@ const planRouteGreedy = (options) => {
     });
 
     visited.add(nextPlace.id);
-    remainingTime -= walkToNext + nextPlace.avg_stay_minutes;
+    remainingTime -= walkToNext + nextPlace.adjusted_stay;
     totalDistance += haversineDistance(
       curLat,
       curLng,
@@ -203,6 +240,7 @@ const planRouteGreedy = (options) => {
       curLng,
       currentLat,
       currentLng,
+      walkOptions,
     );
     const returnNeeded = returnWalkTime + DEFAULT_WALK_BUFFER;
 
@@ -234,6 +272,7 @@ const planRouteGreedy = (options) => {
         curLng,
         currentLat,
         currentLng,
+        walkOptions,
       );
       totalDistance += haversineDistance(
         curLat,
@@ -277,6 +316,9 @@ const planRouteGreedy = (options) => {
       avoid_crowded: avoidCrowded,
       budget_preference: budgetPreference,
       weather,
+      luggage_level: luggageLevel,
+      has_elderly: hasElderly,
+      has_children: hasChildren,
     },
   };
 };
@@ -288,11 +330,16 @@ const saveRouteRecord = (routePlan, options = {}) => {
     scenario = "walk",
     weather = "sunny",
     status = "planning",
+    luggageLevel = "none",
+    hasElderly = false,
+    hasChildren = false,
+    freeTimeMinutes = 0,
+    exitChoice = null,
   } = options;
 
   const insertRoute = db.prepare(`
-    INSERT INTO route_records (user_id, start_place_id, total_duration, total_distance, status, weather, scenario)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO route_records (user_id, start_place_id, total_duration, total_distance, status, weather, scenario, luggage_level, has_elderly, has_children, free_time_minutes, exit_choice)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const result = insertRoute.run(
@@ -303,6 +350,11 @@ const saveRouteRecord = (routePlan, options = {}) => {
     status,
     weather,
     scenario,
+    luggageLevel,
+    hasElderly ? 1 : 0,
+    hasChildren ? 1 : 0,
+    freeTimeMinutes,
+    exitChoice,
   );
 
   const routeId = result.lastInsertRowid;

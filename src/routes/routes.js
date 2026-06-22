@@ -63,6 +63,11 @@ router.post("/save", (req, res) => {
     scenario = "walk",
     weather = "sunny",
     status = "planning",
+    luggage_level = "none",
+    has_elderly = false,
+    has_children = false,
+    free_time_minutes = 0,
+    exit_choice = null,
   } = req.body;
 
   if (!route_plan) {
@@ -75,6 +80,11 @@ router.post("/save", (req, res) => {
     scenario,
     weather,
     status,
+    luggageLevel: luggage_level,
+    hasElderly: has_elderly,
+    hasChildren: has_children,
+    freeTimeMinutes: free_time_minutes,
+    exitChoice: exit_choice,
   });
 
   res.status(201).json(result);
@@ -97,11 +107,9 @@ router.patch("/:id/status", (req, res) => {
 
   const validStatuses = ["planning", "ongoing", "completed", "abandoned"];
   if (!validStatuses.includes(status)) {
-    return res
-      .status(400)
-      .json({
-        error: `Invalid status. Must be one of: ${validStatuses.join(", ")}`,
-      });
+    return res.status(400).json({
+      error: `Invalid status. Must be one of: ${validStatuses.join(", ")}`,
+    });
   }
 
   if (status === "abandoned" && !abandon_reason) {

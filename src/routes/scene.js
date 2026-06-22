@@ -11,6 +11,9 @@ const {
   adjustStayMinutes,
   recommendExit,
   generateArrivalTips,
+  isPlaceOpenNow,
+  getCurrentTime,
+  isTimeInRange,
 } = require("../utils");
 const { planRouteGreedy, saveRouteRecord } = require("../routePlanner");
 
@@ -50,9 +53,16 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     hasChildren: has_children === "true",
   });
 
+  const exitNow = getCurrentTime();
+
   const exitsWithPlaces = exitRecommendations.map((exit) => {
     const nearbyPlaceIds = JSON.parse(exit.nearby_places || "[]");
-    const places = nearbyPlaceIds.map((id) => getPlaceById(id)).filter(Boolean);
+    const places = nearbyPlaceIds
+      .map((id) => getPlaceById(id))
+      .filter(Boolean)
+      .filter((p) => p.is_open !== 0)
+      .filter((p) => isTimeInRange(exitNow, p.open_time, p.close_time))
+      .filter((p) => !(weather === "rainy" && p.type === "scenic"));
     return {
       id: exit.id,
       exit_name: exit.exit_name,
@@ -85,6 +95,8 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     if (matched) selectedExit = matched;
   }
 
+  const now = getCurrentTime();
+
   let quickEats = db
     .prepare(
       `
@@ -97,6 +109,7 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     .map(parsePlace);
 
   quickEats = quickEats
+    .filter((p) => isTimeInRange(now, p.open_time, p.close_time))
     .map((p) => ({
       ...p,
       walk_time_minutes: walkTimeMinutes(
@@ -185,6 +198,8 @@ router.get("/arrival/:station/:stationId", (req, res) => {
     .filter((d) => {
       const place = getPlaceById(d.place_id);
       if (!place) return false;
+      if (!isTimeInRange(now, place.open_time, place.close_time)) return false;
+      if (weather === "rainy" && place.type === "scenic") return false;
       const walkMin = walkTimeMinutes(
         station.lat,
         station.lng,
@@ -269,6 +284,7 @@ router.post("/hotel/nearby", (req, res) => {
     has_elderly = false,
     has_children = false,
     free_time_minutes = 0,
+    weather = "sunny",
   } = req.body;
 
   const hotel = getPlaceById(hotel_id);
@@ -286,6 +302,8 @@ router.post("/hotel/nearby", (req, res) => {
   if (luggage_level === "heavy") maxWalk = Math.min(maxWalk, 10);
   if (has_elderly) maxWalk = Math.min(maxWalk, 12);
 
+  const hotelNow = getCurrentTime();
+
   const allPlaces = db
     .prepare(
       `
@@ -296,6 +314,7 @@ router.post("/hotel/nearby", (req, res) => {
     .map(parsePlace);
 
   let nearby = allPlaces
+    .filter((p) => isTimeInRange(hotelNow, p.open_time, p.close_time))
     .map((p) => ({
       ...p,
       walk_time_minutes: walkTimeMinutes(
@@ -368,7 +387,7 @@ router.post("/hotel/nearby", (req, res) => {
     avoidCrowded: true,
     kidFriendly: kid_friendly,
     budgetPreference: budget_preference,
-    weather: "sunny",
+    weather,
     luggageLevel: luggage_level,
     hasElderly: has_elderly,
     hasChildren: has_children,
@@ -389,6 +408,9 @@ router.post("/hotel/nearby", (req, res) => {
     .filter((d) => {
       const place = getPlaceById(d.place_id);
       if (!place) return false;
+      if (!isTimeInRange(hotelNow, place.open_time, place.close_time))
+        return false;
+      if (weather === "rainy" && place.type === "scenic") return false;
       const walkMin = walkTimeMinutes(
         hotel.lat,
         hotel.lng,
@@ -413,6 +435,7 @@ router.post("/hotel/nearby", (req, res) => {
       free_time_minutes,
       companion_type,
       budget_preference,
+      weather,
     },
     walk_radius_minutes: maxWalk,
     nearby_scenic: scenicSpots.slice(0, 5),
@@ -455,14 +478,46 @@ router.get("/departure/travel-note/:routeId", (req, res) => {
     )
     .all(routeId);
 
-  const placeIds = items.map((i) => i.place_id);
+  let visitedItems = items;
+  let skippedItems = [];
+
+  if (route.status === "abandoned") {
+    let visitedCount = 0;
+    const reason = route.abandon_reason || "";
+    if (
+      reason.includes("找不到出口") ||
+      reason.includes("等不到入住") ||
+      reason.includes("行李太多")
+    ) {
+      visitedCount = 0;
+    } else if (
+      reason.includes("下雨") ||
+      reason.includes("太累") ||
+      reason.includes("行李太重") ||
+      reason.includes("走累") ||
+      reason.includes("闹脾气") ||
+      reason.includes("人太多") ||
+      reason.includes("时间不够") ||
+      reason.includes("不好玩")
+    ) {
+      visitedCount = Math.min(items.length, 1);
+    } else {
+      visitedCount = Math.min(
+        items.length,
+        Math.max(1, Math.floor(items.length / 2)),
+      );
+    }
+    visitedItems = items.slice(0, visitedCount);
+    skippedItems = items.slice(visitedCount);
+  }
+
   const discounts = [];
-  items.forEach((item) => {
+  visitedItems.forEach((item) => {
     const placeDiscounts = getDiscountsByPlaceId(item.place_id);
     discounts.push(...placeDiscounts);
   });
 
-  const highlights = items
+  const highlights = visitedItems
     .filter((i) => i.rating >= 4.2 || i.place_type === "scenic")
     .map((i) => ({
       place_name: i.place_name,
@@ -476,14 +531,17 @@ router.get("/departure/travel-note/:routeId", (req, res) => {
             : "值得停留",
     }));
 
-  const totalWalkTime = items.reduce(
+  const totalWalkTime = visitedItems.reduce(
     (sum, i) => sum + i.walk_from_prev_minutes,
     0,
   );
-  const totalStayTime = items.reduce((sum, i) => sum + i.stay_minutes, 0);
+  const totalStayTime = visitedItems.reduce(
+    (sum, i) => sum + i.stay_minutes,
+    0,
+  );
 
   const typeSummary = {};
-  items.forEach((i) => {
+  visitedItems.forEach((i) => {
     if (!typeSummary[i.place_type]) {
       typeSummary[i.place_type] = { count: 0, total_stay: 0 };
     }
@@ -497,7 +555,7 @@ router.get("/departure/travel-note/:routeId", (req, res) => {
     total_duration_minutes: totalWalkTime + totalStayTime,
     total_walk_minutes: totalWalkTime,
     total_stay_minutes: totalStayTime,
-    places_visited: items.map((i) => ({
+    places_visited: visitedItems.map((i) => ({
       name: i.place_name,
       type: i.place_type,
       stay_minutes: i.stay_minutes,
@@ -505,17 +563,45 @@ router.get("/departure/travel-note/:routeId", (req, res) => {
       description: i.description,
       rating: i.rating,
     })),
+    places_skipped: skippedItems.map((i) => ({
+      name: i.place_name,
+      type: i.place_type,
+      stay_minutes: i.stay_minutes,
+      walk_from_prev_minutes: i.walk_from_prev_minutes,
+    })),
     highlights,
     used_discounts: discounts.slice(0, 3),
     type_summary: typeSummary,
     weather: route.weather,
     status: route.status,
+    abandon_reason: route.abandon_reason,
   };
 
-  const template = `
-【${route.scenario === "hotel" ? "酒店周边漫步" : route.scenario === "arrival" ? "到站轻游" : "城市漫步"}游记
+  const scenarioName =
+    route.scenario === "hotel"
+      ? "酒店周边漫步"
+      : route.scenario === "arrival"
+        ? "到站轻游"
+        : "城市漫步";
 
-📍 共走过 ${items.length} 个地方
+  const statusTag =
+    route.status === "completed"
+      ? "圆满结束"
+      : route.status === "abandoned"
+        ? "提前结束"
+        : "";
+
+  const skippedText =
+    skippedItems.length > 0
+      ? `\n\n⚠️ 因${route.abandon_reason || "特殊原因"}，以下地点未及前往：\n${skippedItems
+          .map((s) => `- ${s.place_name}`)
+          .join("\n")}\n`
+      : "";
+
+  const template = `
+【${scenarioName}${statusTag ? "·" + statusTag : ""}游记】
+
+📍 共走过 ${visitedItems.length} 个地方
 ⏱️ 总耗时 ${totalWalkTime + totalStayTime} 分钟（步行 ${totalWalkTime} 分钟）
 
 ${
@@ -525,20 +611,19 @@ ${
 ${highlights.map((h) => `- ${h.place_name}（${h.reason}）`).join("\n")}
 `
     : ""
-}
-${
-  discounts.length > 0
-    ? `
+}${skippedText}${
+    discounts.length > 0
+      ? `
 🎫 用到的优惠
 ${discounts
   .slice(0, 3)
   .map((d) => `- ${d.title}`)
   .join("\n")}
 `
-    : ""
-}
+      : ""
+  }
 
-💡 小建议：${items.length >= 3 ? "今天走了不少地方，记得好好休息一下吧～" : "轻松漫步，感受城市的温度～"}
+💡 小建议：${visitedItems.length >= 3 ? "今天走了不少地方，记得好好休息一下吧～" : visitedItems.length > 0 ? "轻松漫步，感受城市的温度～" : "下次有机会再探索，留点小期待也不错～"}
 `.trim();
 
   const existingNote = db

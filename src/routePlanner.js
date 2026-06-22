@@ -14,6 +14,9 @@ const {
 
 const DEFAULT_WALK_BUFFER = 5;
 const MAX_QUEUE_TIME = 15;
+const MAX_SINGLE_WALK_MINUTES = 15;
+const MAX_SINGLE_WALK_HEAVY_LUGGAGE_MINUTES = 8;
+const MAX_SINGLE_WALK_ELDERLY_MINUTES = 10;
 
 const filterPlaces = (places, options = {}) => {
   const {
@@ -24,6 +27,7 @@ const filterPlaces = (places, options = {}) => {
     maxQueueTime = MAX_QUEUE_TIME,
     placeTypes = null,
     currentTime = null,
+    weather = "sunny",
   } = options;
 
   const now = currentTime || getCurrentTime();
@@ -32,6 +36,8 @@ const filterPlaces = (places, options = {}) => {
     if (place.is_open === 0) return false;
 
     if (!isTimeInRange(now, place.open_time, place.close_time)) return false;
+
+    if (weather === "rainy" && place.type === "scenic") return false;
 
     if (
       placeTypes &&
@@ -89,6 +95,11 @@ const planRouteGreedy = (options) => {
   const walkOptions = { luggageLevel, hasElderly, hasChildren };
   const stayOptions = { luggageLevel, hasElderly, hasChildren };
 
+  let maxSingleWalk = MAX_SINGLE_WALK_MINUTES;
+  if (luggageLevel === "heavy")
+    maxSingleWalk = MAX_SINGLE_WALK_HEAVY_LUGGAGE_MINUTES;
+  else if (hasElderly) maxSingleWalk = MAX_SINGLE_WALK_ELDERLY_MINUTES;
+
   const now = currentTime || getCurrentTime();
 
   let currentLat = startLat;
@@ -120,6 +131,7 @@ const planRouteGreedy = (options) => {
     kidFriendly,
     maxQueueTime,
     currentTime: now,
+    weather,
   });
 
   if (placeTypes && placeTypes.length > 0) {
@@ -138,9 +150,7 @@ const planRouteGreedy = (options) => {
     ),
   }));
 
-  if (luggageLevel === "heavy") {
-    candidates = candidates.filter((p) => p.walk_time <= 15);
-  }
+  candidates = candidates.filter((p) => p.walk_time <= maxSingleWalk);
 
   const route = [];
   let remainingTime = totalTimeMinutes;
@@ -175,6 +185,7 @@ const planRouteGreedy = (options) => {
         };
       })
       .filter((p) => p.total_needed <= remainingTime)
+      .filter((p) => p.walk_time_from_current <= maxSingleWalk)
       .sort((a, b) => a.walk_time_from_current - b.walk_time_from_current);
 
     if (available.length === 0) break;
